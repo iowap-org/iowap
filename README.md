@@ -125,6 +125,53 @@ Track task progress on the dashboard or with `iowap-cli task wait <task_id>`
 Full setup, capability publishing and admin workflows live in
 [iowap-docs](https://github.com/iowap-org/iowap-docs).
 
+## Drift alarm
+
+Pin states across the suite are watched so a stale pin stays invisible for at
+most a day — instead of being rediscovered by hand after the third bug of the
+same class (`suite review 2026-12-12, cross-section Q4`).
+
+[`drift-alarm.yml`](.github/workflows/drift-alarm.yml) runs daily (plus on
+`workflow_dispatch`) with one job per check. It is **alarm-only**: it fails
+with a `::error`/`::warning` annotation and a clear message, and never bumps,
+commits or fixes anything itself.
+
+| Check | Watches | Alarm when |
+| ----- | ------- | ---------- |
+| `ha-vendor` | wheel vendored at [`iowap-ha`:`iowap/vendor`](https://github.com/iowap-org/iowap-ha) vs newest `wheel-v*` tag on [iowap-node](https://github.com/iowap-org/iowap-node) | ≥ 2 releases behind (behind-by-1 is tolerated) |
+| `manifest` | [`dashboard/manifest.json`](https://github.com/iowap-org/iowap-hermes-integration) version vs `plugin.yaml` version | any drift |
+| `docker-gitlink` | [`iowap-docker`:`universal-node/mcp`](https://github.com/iowap-org/iowap-docker) submodule pointer vs newest `bridge-v*` tag | ≥ 1 release behind, or pointer not on a tag |
+| `compose-digest` | `:latest` image refs in the [iowap-universal-node](https://github.com/iowap-org/iowap-universal-node) bridge compose | any `:latest` ref — **info alarm only (non-blocking `::warning`)** |
+
+Notes:
+
+- `bridge-v*` tags live in `iowap-universal-node`, the repo the submodule
+  points at (not in the private `iowap-bridge-daemon`, which only carries
+  `v0.x.y` tags).
+- All checked repos are public, so the default `GITHUB_TOKEN` suffices. If the
+  org ever goes private, set a repo secret `GH_READONLY_PAT` (read scope;
+  no push rights are needed — annotations are the alarm channel).
+
+The same checks run locally (for repos without CI infrastructure, or for
+crontab use). The script reads everything live from the GitHub API — local
+clones are never consulted, because they go stale:
+
+```bash
+python3 tools/check_drift.py                 # all checks; exit 1 on blocker alarm
+python3 tools/check_drift.py --check manifest  # single check
+# crontab, daily 10:47 CET:
+47 10 * * *  python3 /path/to/iowap/tools/check_drift.py >> /tmp/drift-alarm.log 2>&1
+```
+
+Exit codes: `0` = no blocker alarm (info-level alarms don't fail the run),
+`1` = at least one blocker alarm, `2` = operational error (GitHub API
+unreachable — the check could not produce a verdict).
+
+When a check alarms, fix the pin by hand (bump the vendored wheel via
+`vendor-wheel.yml`, sync the manifest, move the submodule pointer, or replace
+`:latest` with an immutable `image@sha256:<digest>` pin). The alarm is the
+reminder, not the fix.
+
 ## Architecture
 
 **Relay routes. Nodes execute. Flows compose. Federation extends.**

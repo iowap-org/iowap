@@ -1,0 +1,193 @@
+# Drift alarm for the iowap suite (T-279).
+#
+# Goal: watch pin states across the suite instead of fixing the same bug
+# three times one by one (suite review 2026-12-12, cross-section Q4).
+# Alarm-only: these jobs never bump, commit or fix anything.
+#
+# Checks (each is also available locally via tools/check_drift.py):
+#   ha-vendor       vendored iowap-node wheel in iowap-ha vs newest wheel-v*
+#                   tag on iowap-node -> fail when >= 2 releases behind
+#   manifest        iowap-hermes-integration dashboard/manifest.json vs
+#                   plugin.yaml version -> fail on any drift
+#   docker-gitlink  iowap-docker universal-node/mcp gitlink vs newest
+#                   bridge-v* tag -> fail when >= 1 release behind.
+#                   Card says "(iowap-bridge-daemon)", but bridge-v* tags live
+#                   in iowap-universal-node (the repo the submodule points at);
+#                   iowap-bridge-daemon is private and only carries v0.x.y tags.
+#   compose-digest  :latest image refs in the iowap-universal-node bridge
+#                   compose -> warning only (info alarm, NOT a blocker)
+#
+# All checked repos are public. The default GITHUB_TOKEN is enough; if the
+# org switches to private forks, set a repo secret GH_READONLY_PAT (read
+# access only - no push rights are needed, annotations are the alarm).
+
+name: drift-alarm
+
+on:
+  schedule:
+    - cron: "47 4 * * *" # daily 04:47 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: drift-alarm
+  cancel-in-progress: false
+
+jobs:
+  ha-vendor:
+    name: drift / ha-vendor
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.GH_READONLY_PAT || secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check vendored iowap-node wheel vs newest wheel-v* tag
+        run: |
+          set -euo pipefail
+          TEMP_ERR="$(mktemp)"
+          fail() { echo "::error title=drift(alarm): ha-vendor::$1"; exit 1; }
+
+          # Vendored wheel: newest iowap_node-<ver>-py3-none-any.whl at default branch
+          if ! VENDORED=$(gh api 'repos/iowap-org/iowap-ha/contents/iowap/vendor' 2>"$TEMP_ERR" \
+              --jq '[.[].name | select(test("^iowap_node-[0-9.]+-py3-none-any\\.whl$")) | {name: ., v: (capture("iowap_node-(?<v>[0-9.]+)-py3-none-any") | .v | split(".") | map(tonumber))}] | sort_by(.v) | last'); then
+            fail "could not list iowap-ha:iowap/vendor (gh api error: $(tr '\n' ';' <"$TEMP_ERR" | cut -c1-200))"
+          fi
+          if [[ -z "${VENDORED:-}" ]]; then
+            fail "no iowap_node-*.whl under iowap-ha:iowap/vendor - vendored wheel moved/removed?"
+          fi
+          VN="$(jq -r '.name // ""' <<<"$VENDORED")"
+          VV="$(jq -r '.v // [] | map(tostring) | join(".")' <<<"$VENDORED")"
+          if [[ -z "$VN" ]]; then
+            fail "no iowap_node-*.whl under iowap-ha:iowap/vendor - vendored wheel moved/removed?"
+          fi
+
+          # All wheel-v* tags on iowap-node (numeric tuple compare; lexicographic
+          # sorting breaks at e.g. wheel-v2.3.8 vs wheel-v2.3.76)
+          if ! RESULT=$(gh api --slurp --paginate 'repos/iowap-org/iowap-node/tags' 2>"$TEMP_ERR" | jq -c --arg vv "$VV" '($vv | split(".") | map(tonumber)) as $v | ([.[][] | select(.name | test("^wheel-v[0-9.]+$")) | {name: .name, v: (.name | sub("^wheel-v"; "") | split(".") | map(tonumber))}] | sort_by(.v)) as $tags | {newest: ($tags | last | .name // ""), behind: ($tags | map(select(.v > $v)) | length)}'); then
+            fail "could not compare tags (gh/jq error: $(tr '\n' ';' <"$TEMP_ERR" | cut -c1-200))"
+          fi
+          NEWEST="$(jq -r '.newest // ""' <<<"$RESULT")"
+          BEHIND="$(jq -r '.behind // 0' <<<"$RESULT")"
+          if [[ -z "$NEWEST" ]]; then
+            fail "no wheel-v* tags published on iowap-node"
+          fi
+
+          # Alarm threshold: >= 2 releases behind (behind-by-1 is tolerated)
+          if [[ "$BEHIND" -ge 2 ]]; then
+            fail "iowap-ha vendors $VN; newest iowap-node release is $NEWEST ($BEHIND releases behind; threshold >= 2). Alarm-only: bump manually (vendor-wheel.yml), no auto-fix here."
+          fi
+          echo "OK: vendored $VN, newest $NEWEST, $BEHIND behind (threshold >= 2)"
+
+  manifest:
+    name: drift / hermes-integration manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.GH_READONLY_PAT || secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check dashboard/manifest.json vs plugin.yaml version
+        run: |
+          set -euo pipefail
+          TEMP_ERR="$(mktemp)"
+          fail() { echo "::error title=drift(alarm): manifest::$1"; exit 1; }
+
+          if ! MV=$(gh api -H 'Accept: application/vnd.github.raw' 'repos/iowap-org/iowap-hermes-integration/contents/dashboard/manifest.json' 2>"$TEMP_ERR" | jq -r '.version // ""'); then
+            fail "could not read dashboard/manifest.json (gh api error: $(tr '\n' ';' <"$TEMP_ERR" | cut -c1-200))"
+          fi
+          if ! PV=$(gh api -H 'Accept: application/vnd.github.raw' 'repos/iowap-org/iowap-hermes-integration/contents/plugin.yaml' 2>"$TEMP_ERR" | grep -m1 '^version:' | sed -E 's/^version:[[:space:]]*"?([^"]*).*/\1/'); then
+            fail "could not read plugin.yaml / no version: line (gh api error: $(tr '\n' ';' <"$TEMP_ERR" | cut -c1-200))"
+          fi
+          if [[ -z "$MV" || -z "$PV" ]]; then
+            fail "could not read both versions: manifest.json=$MV, plugin.yaml=$PV"
+          fi
+
+          # Alarm threshold: any drift
+          if [[ "$MV" != "$PV" ]]; then
+            fail "hermes-integration version drift: dashboard/manifest.json=$MV vs plugin.yaml=$PV. Alarm-only: keep both in sync manually, no auto-fix here."
+          fi
+          echo "OK: manifest.json and plugin.yaml in sync at $MV"
+
+  docker-gitlink:
+    name: drift / docker mcp-gitlink
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.GH_READONLY_PAT || secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check universal-node/mcp gitlink vs newest bridge-v* tag
+        run: |
+          set -euo pipefail
+          TEMP_ERR="$(mktemp)"
+          fail() { echo "::error title=drift(alarm): docker-gitlink::$1"; exit 1; }
+
+          # Gitlink (submodule pointer) of iowap-docker @ default branch
+          if ! GL=$(gh api 'repos/iowap-org/iowap-docker/contents/universal-node/mcp' 2>"$TEMP_ERR" --jq '.sha // ""'); then
+            fail "could not read universal-node/mcp gitlink (gh api error: $(tr '\n' ';' <"$TEMP_ERR" | cut -c1-200))"
+          fi
+          if [[ -z "$GL" ]]; then
+            fail "universal-node/mcp is not a submodule pointer in iowap-docker"
+          fi
+
+          # bridge-v* tags live in iowap-universal-node (submodule target repo),
+          # not in iowap-bridge-daemon (private, v0.x.y tags only)
+          if ! TAGS=$(gh api --slurp --paginate 'repos/iowap-org/iowap-universal-node/tags' 2>"$TEMP_ERR" | jq -c -S '[.[][] | select(.name | test("^bridge-v[0-9.]+$")) | {name: .name, v: (.name | sub("^bridge-v"; "") | split(".") | map(tonumber)), sha: .commit.sha}] | sort_by(.v)'); then
+            fail "could not list bridge-v* tags (gh/jq error: $(tr '\n' ';' <"$TEMP_ERR" | cut -c1-200))"
+          fi
+          NEWEST="$(jq -r '.[-1].name // ""' <<<"${TAGS:-[]}")"
+          if [[ -z "${NEWEST:-}" ]]; then
+            fail "no bridge-v* tags on iowap-universal-node to compare against"
+          fi
+
+          # Exact-sha match (the tags endpoint dereferences annotated tags)
+          MATCHED="$(jq -r --arg gl "$GL" 'first(.[] | select(.sha == $gl) | .name) // ""' <<<"${TAGS:-[]}")"
+
+          if [[ -z "$MATCHED" ]]; then
+            # Pointer commit is off-tag: relate it to the newest tag
+            CMP="$(gh api "repos/iowap-org/iowap-universal-node/compare/$GL...$NEWEST" --jq '"\(.status)//\((.ahead_by // 0)|tostring)')" || CMP="unknown//0"
+            STATUS="${CMP%%//*}"
+            AHEAD="${CMP##*//}"
+            case "$STATUS" in
+              identical) echo "OK: gitlink $GL equals newest tag $NEWEST" ;;
+              behind)    echo "OK: gitlink is ahead of newest tag $NEWEST (not yet tagged)" ;;
+              ahead)     fail "iowap-docker submodule universal-node/mcp pins non-tag commit ${GL:0:12}, which is $AHEAD commit(s) behind newest tag $NEWEST (threshold >= 1). Alarm-only: bump the submodule pointer manually, no auto-fix here." ;;
+              *)         fail "iowap-docker submodule universal-node/mcp pins non-tag commit ${GL:0:12} that diverges from newest tag $NEWEST (status: $STATUS). Alarm-only: pin to a released bridge-v* tag, no auto-fix here." ;;
+            esac
+            exit 0
+          fi
+
+          BEHIND="$(jq -r --arg m "$MATCHED" 'first(.[] | select(.name == $m) | .v) as $pv | map(select(.v > $pv)) | length' <<<"${TAGS:-[]}")"
+          # Alarm threshold: >= 1 release behind (no tolerance here)
+          if [[ "$BEHIND" -ge 1 ]]; then
+            fail "iowap-docker submodule universal-node/mcp pins $MATCHED but newest is $NEWEST ($BEHIND release(s) behind; threshold >= 1). Alarm-only: bump the submodule pointer manually, no auto-fix here."
+          fi
+          echo "OK: gitlink pins $MATCHED (newest $NEWEST)"
+
+  compose-digest:
+    name: drift / universal-node compose :latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.GH_READONLY_PAT || secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Warn on :latest image refs in the bridge compose
+        run: |
+          set -euo pipefail
+          TEMP_ERR="$(mktemp)"
+          warn() { echo "::warning title=drift(info): compose-digest::$1"; }
+
+          # Info alarm: never blocks (exit 0 by design)
+          if ! RAW=$(gh api -H 'Accept: application/vnd.github.raw' 'repos/iowap-org/iowap-universal-node/contents/bridge/internal/bootstrap/docker-compose.universal-node.yml' 2>"$TEMP_ERR"); then
+            warn "could not read bridge/internal/bootstrap/docker-compose.universal-node.yml - info check incomplete"
+            exit 0
+          fi
+          MATCHES="$(grep -E '^[[:space:]]*image:[[:space:]]*[^[:space:]#]*:latest([[:space:]]|$)' <<<"$RAW" | sed -E 's/^[[:space:]]*image:[[:space:]]*([^[:space:]#]+).*/\1/' || true)"
+          if [[ -n "$MATCHES" ]]; then
+            while IFS= read -r image; do
+              warn "$image is a mutable :latest tag in bridge/internal/bootstrap/docker-compose.universal-node.yml - replace with an immutable digest pin (image@sha256:...), Build vs Runtime diverge otherwise"
+            done <<<"$MATCHES"
+            echo "INFO: $(grep -c . <<<"$MATCHES") :latest ref(s) found (non-blocking)"
+          else
+            echo "OK: no :latest image refs in the bridge compose"
+          fi
