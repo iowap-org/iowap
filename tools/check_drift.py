@@ -323,9 +323,8 @@ def main(argv: list[str]) -> int:
 
     blockers = [alarm for alarm in alarms if alarm["severity"] == "error"]
     info = [alarm for alarm in alarms if alarm["severity"] == "warning"]
-    summary = (
-        f"drift: {len(blockers)} blocker alarm(s), {len(info)} info alarm(s)"
-        + (f", {len(op_errors)} check(s) incomplete" if op_errors else "")
+    summary = f"drift: {len(blockers)} blocker alarm(s), {len(info)} info alarm(s)" + (
+        f", {len(op_errors)} check(s) incomplete" if op_errors else ""
     )
     print(summary, file=sys.stderr)
     if op_errors:
