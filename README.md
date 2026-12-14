@@ -160,7 +160,7 @@ clones are never consulted, because they go stale:
 python3 tools/check_drift.py                 # all checks; exit 1 on blocker alarm
 python3 tools/check_drift.py --check manifest  # single check
 # crontab, daily 10:47 CET:
-47 10 * * *  python3 /path/to/iowap/tools/check_drift.py >> /tmp/drift-alarm.log 2>&1
+47 10 * * * python3 /path/to/iowap/tools/check_drift.py >> /tmp/drift.log
 ```
 
 Exit codes: `0` = no blocker alarm (info-level alarms don't fail the run),
