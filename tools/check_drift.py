@@ -99,7 +99,9 @@ def git_file(org: str, repo: str, path: str) -> str:
     return str(api(f"/repos/{org}/{repo}/contents/{path}", raw=True))
 
 
-def tags(org: str, repo: str, prefix: Callable[[str], re.Match[str] | None]) -> list[dict[str, Any]]:
+def tags(
+    org: str, repo: str, prefix: Callable[[str], re.Match[str] | None]
+) -> list[dict[str, Any]]:
     """All tags matching prefix, ascending by version.
 
     Returns [{'name', 'version': tuple, 'sha'}]; sha is the resolved commit
