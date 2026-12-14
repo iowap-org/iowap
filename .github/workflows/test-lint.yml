@@ -60,16 +60,16 @@ jobs:
 
       - name: Run tests with coverage
         run: |
-          if git ls-files '*.py' | grep -q .; then
+          if find tests -name 'test_*.py' 2>/dev/null | grep -q .; then
             pytest --cov=. --cov-report=xml --cov-report=term-missing \
               --cov-fail-under=80
           else
-            echo "No Python files found, skipping pytest."
+            echo "No test files found, skipping pytest (pytest runs in the component repos, not the meta repo)."
           fi
 
       - name: Upload coverage report
         uses: actions/upload-artifact@v4
-        if: always()
+        if: hashFiles('coverage.xml') != ''
         with:
           name: coverage-${{ matrix.python-version }}
           path: coverage.xml
