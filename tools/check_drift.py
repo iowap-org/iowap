@@ -66,6 +66,7 @@ class CheckError(Exception):
 # GitHub API helpers
 # --------------------------------------------------------------------------
 
+
 def _auth_headers() -> dict[str, str]:
     import os
 
@@ -137,6 +138,7 @@ def _fmt_version(version: tuple[int, ...]) -> str:
 # Checks - each returns a list of alarm dicts; raises CheckError on failure
 # --------------------------------------------------------------------------
 
+
 def check_ha_vendor() -> list[dict[str, Any]]:
     """Vendored iowap-node wheel in iowap-ha vs newest wheel-v* release."""
     listing = api(f"/repos/{ORG}/{HA_REPO}/contents/iowap/vendor")
@@ -146,26 +148,36 @@ def check_ha_vendor() -> list[dict[str, Any]]:
         if match:
             wheels.append((_version_tuple(match.group(1)), entry["name"]))
     if not wheels:
-        return [_alarm(
-            "ha-vendor", "error",
-            f"no iowap_node-*.whl found under {HA_REPO}:iowap/vendor - vendored "
-            "wheel moved/removed? (expecting iowap_node-<ver>-py3-none-any.whl)",
-        )]
+        return [
+            _alarm(
+                "ha-vendor",
+                "error",
+                f"no iowap_node-*.whl found under {HA_REPO}:iowap/vendor - vendored "
+                "wheel moved/removed? (expecting iowap_node-<ver>-py3-none-any.whl)",
+            )
+        ]
     vendored_version, vendored_name = max(wheels, key=lambda item: item[0])
     wheel_tags = tags(ORG, NODE_REPO, WHEEL_TAG_RE.match)
     if not wheel_tags:
-        return [_alarm(
-            "ha-vendor", "error", "no wheel-v* tags published on iowap-node",
-        )]
+        return [
+            _alarm(
+                "ha-vendor",
+                "error",
+                "no wheel-v* tags published on iowap-node",
+            )
+        ]
     behind = sum(1 for entry in wheel_tags if entry["version"] > vendored_version)
     if behind >= 2:
         newest = wheel_tags[-1]["name"]
-        return [_alarm(
-            "ha-vendor", "error",
-            f"iowap-ha vendors {vendored_name}; newest iowap-node release is "
-            f"{newest} ({behind} releases behind; alarm threshold: >= 2). "
-            "Fix: re-run vendor-wheel.yml or bump iowap/vendor manually.",
-        )]
+        return [
+            _alarm(
+                "ha-vendor",
+                "error",
+                f"iowap-ha vendors {vendored_name}; newest iowap-node release is "
+                f"{newest} ({behind} releases behind; alarm threshold: >= 2). "
+                "Fix: re-run vendor-wheel.yml or bump iowap/vendor manually.",
+            )
+        ]
     return []
 
 
@@ -181,18 +193,24 @@ def check_manifest() -> list[dict[str, Any]]:
             plugin_version = line.split(":", 1)[1].strip().strip('"').strip("'")
             break
     if not manifest_version or not plugin_version:
-        return [_alarm(
-            "manifest", "error",
-            f"could not read both versions: {MANIFEST_PATH}={manifest_version!r}, "
-            f"{PLUGIN_MANIFEST_PATH}={plugin_version!r}",
-        )]
+        return [
+            _alarm(
+                "manifest",
+                "error",
+                f"could not read both versions: {MANIFEST_PATH}={manifest_version!r}, "
+                f"{PLUGIN_MANIFEST_PATH}={plugin_version!r}",
+            )
+        ]
     if manifest_version.strip() != plugin_version.strip():
-        return [_alarm(
-            "manifest", "error",
-            f"hermes-integration version drift: {MANIFEST_PATH}="
-            f"{manifest_version} vs {PLUGIN_MANIFEST_PATH}={plugin_version}. "
-            "Fix: keep dashboard/manifest.json and plugin.yaml in sync.",
-        )]
+        return [
+            _alarm(
+                "manifest",
+                "error",
+                f"hermes-integration version drift: {MANIFEST_PATH}="
+                f"{manifest_version} vs {PLUGIN_MANIFEST_PATH}={plugin_version}. "
+                "Fix: keep dashboard/manifest.json and plugin.yaml in sync.",
+            )
+        ]
     return []
 
 
@@ -204,30 +222,33 @@ def check_docker_gitlink() -> list[dict[str, Any]]:
         raise CheckError(f"no submodule sha at {DOCKER_REPO}:{DOCKER_SUBMODULE_PATH}")
     bridge_tags = tags(ORG, UNIVERSAL_NODE_REPO, BRIDGE_TAG_RE.match)
     if not bridge_tags:
-        return [_alarm(
-            "docker-gitlink", "error",
-            "no bridge-v* tags on iowap-universal-node to compare against",
-        )]
+        return [
+            _alarm(
+                "docker-gitlink",
+                "error",
+                "no bridge-v* tags on iowap-universal-node to compare against",
+            )
+        ]
     newest = bridge_tags[-1]
     matched = [entry for entry in bridge_tags if entry["sha"] == gitlink_sha]
     if matched:
         pinned = matched[0]
-        behind = sum(
-            1 for entry in bridge_tags if entry["version"] > pinned["version"]
-        )
+        behind = sum(1 for entry in bridge_tags if entry["version"] > pinned["version"])
         if behind >= 1:
-            return [_alarm(
-                "docker-gitlink", "error",
-                f"iowap-docker submodule {DOCKER_SUBMODULE_PATH} pins "
-                f"{pinned['name']} but newest is {newest['name']} "
-                f"({behind} release(s) behind; alarm threshold: >= 1). "
-                "Fix: bump the submodule pointer.",
-            )]
+            return [
+                _alarm(
+                    "docker-gitlink",
+                    "error",
+                    f"iowap-docker submodule {DOCKER_SUBMODULE_PATH} pins "
+                    f"{pinned['name']} but newest is {newest['name']} "
+                    f"({behind} release(s) behind; alarm threshold: >= 1). "
+                    "Fix: bump the submodule pointer.",
+                )
+            ]
         return []
     # Pointer commit is not on any bridge-v* tag - compare with newest tag.
     comparison = api(
-        f"/repos/{ORG}/{UNIVERSAL_NODE_REPO}"
-        f"/compare/{gitlink_sha}...{newest['name']}"
+        f"/repos/{ORG}/{UNIVERSAL_NODE_REPO}" f"/compare/{gitlink_sha}...{newest['name']}"
     )
     status = comparison.get("status")
     ahead_by = comparison.get("ahead_by", 0)
@@ -237,19 +258,25 @@ def check_docker_gitlink() -> list[dict[str, Any]]:
         # gitlink is ahead of the newest published tag - no drift yet.
         return []
     if status == "ahead":
-        return [_alarm(
-            "docker-gitlink", "error",
+        return [
+            _alarm(
+                "docker-gitlink",
+                "error",
+                f"iowap-docker submodule {DOCKER_SUBMODULE_PATH} pins non-tag commit "
+                f"{gitlink_sha[:12]}, which is {ahead_by} commit(s) behind newest "
+                f"tag {newest['name']} (alarm threshold: >= 1). Fix: bump the "
+                "submodule pointer to a released tag.",
+            )
+        ]
+    return [
+        _alarm(
+            "docker-gitlink",
+            "error",
             f"iowap-docker submodule {DOCKER_SUBMODULE_PATH} pins non-tag commit "
-            f"{gitlink_sha[:12]}, which is {ahead_by} commit(s) behind newest "
-            f"tag {newest['name']} (alarm threshold: >= 1). Fix: bump the "
-            "submodule pointer to a released tag.",
-        )]
-    return [_alarm(
-        "docker-gitlink", "error",
-        f"iowap-docker submodule {DOCKER_SUBMODULE_PATH} pins non-tag commit "
-        f"{gitlink_sha[:12]} that diverges from newest tag {newest['name']} "
-        f"(compare status: {status}). Fix: pin to a released bridge-v* tag.",
-    )]
+            f"{gitlink_sha[:12]} that diverges from newest tag {newest['name']} "
+            f"(compare status: {status}). Fix: pin to a released bridge-v* tag.",
+        )
+    ]
 
 
 def check_compose_digest() -> list[dict[str, Any]]:
@@ -261,11 +288,12 @@ def check_compose_digest() -> list[dict[str, Any]]:
         comment = stripped.split("#", 1)[0]
         if not comment.startswith("image:"):
             continue
-        image = comment[len("image:"):].strip()
+        image = comment[len("image:") :].strip()
         if ":latest" in image:
             alarms.append(
                 _alarm(
-                    "compose-digest", "warning",
+                    "compose-digest",
+                    "warning",
                     f"{UNIVERSAL_NODE_REPO}:{COMPOSE_PATH} uses mutable tag "
                     f"{image} instead of an immutable digest pin "
                     "(image@sha256:...); Build vs Runtime diverge (info "
@@ -278,6 +306,7 @@ def check_compose_digest() -> list[dict[str, Any]]:
 # --------------------------------------------------------------------------
 # Runner
 # --------------------------------------------------------------------------
+
 
 def _alarm(check: str, severity: str, message: str) -> dict[str, Any]:
     return {"check": check, "severity": severity, "message": message}
@@ -297,12 +326,14 @@ def main(argv: list[str]) -> int:
     if "--check" in argv:
         idx = argv.index("--check")
         names = [argv[idx + 1]]
-        argv = argv[:idx] + argv[idx + 2:]
+        argv = argv[:idx] + argv[idx + 2 :]
     requested = names or list(CHECKS)
     unknown = [name for name in requested if name not in CHECKS]
     if unknown:
-        print(f"unknown check(s): {', '.join(unknown)}; "
-              f"available: {', '.join(CHECKS)}", file=sys.stderr)
+        print(
+            f"unknown check(s): {', '.join(unknown)}; " f"available: {', '.join(CHECKS)}",
+            file=sys.stderr,
+        )
         return 2
 
     alarms: list[dict[str, str]] = []
